@@ -23,6 +23,7 @@ from .telegram import (
     everything_shown,
     images,
     press,
+    reply_to_file,
     scan,
     send,
     texts,
@@ -351,5 +352,77 @@ async def test_a_strangers_button_press_gets_no_answer_and_changes_nothing(dp, c
 async def test_start_and_help_explain_the_commands(dp):
     for command in ("/start", "/help"):
         text = texts(await send(dp, command))[0]
-        for name in ("/add", "/reissue", "/del", "/list"):
+        for name in ("/add", "/reissue", "/del", "/list", "/via"):
             assert name in text
+
+
+# /via
+
+
+async def test_via_without_a_reply_says_how_to_use_it(dp):
+    bot = await send(dp, "/via")
+    assert texts(bot) == ["Reply to a device's .conf file with /via"]
+    assert images(bot) == [] and documents(bot) == {}
+
+
+async def test_via_replied_to_a_conf_sends_the_qr_for_the_other_address_and_nothing_else(dp, config):
+    conf = documents(await send(dp, "/add phone"))["phone.conf"]
+
+    bot = await reply_to_file(dp, "/via", conf)
+
+    # One status line and the QR; no .conf, no link
+    assert documents(bot) == {}
+    assert code_blocks(bot) == []
+    assert len(texts(bot)) == 1 and "phone" in texts(bot)[0]
+    qr = app_reader.read_qr_series([code for picture in images(bot) for code in scan(picture)])
+    assert qr["hostName"] == "relay.example.org"
+
+
+async def test_via_keeps_the_keys_the_device_already_has(dp, config, iface):
+    first = await send(dp, "/add phone")
+    conf = documents(first)["phone.conf"]
+    key = parse_conf(conf.decode())["Interface"]["PrivateKey"]
+    peers_before = dict(iface.peers)
+
+    await reply_to_file(dp, "/via", conf)
+
+    assert iface.peers == peers_before
+    assert fake_public(key) in iface.peers
+
+
+async def test_via_from_a_stranger_gets_no_answer(dp):
+    first = await send(dp, "/add phone")
+    bot = await reply_to_file(dp, "/via", documents(first)["phone.conf"], user_id=7)
+    assert bot.calls == []
+
+
+async def test_via_on_a_file_too_big_to_be_a_config_is_refused_before_it_is_read(dp):
+    bot = await reply_to_file(dp, "/via", b"x" * 10, declared_size=10_000_000)
+    assert texts(bot) == ["That file is too big to be a client config"]
+    assert images(bot) == []
+
+
+async def test_via_on_a_file_that_grows_past_the_limit_when_read_is_refused(dp):
+    bot = await reply_to_file(dp, "/via", b"x" * 20_000, declared_size=10)
+    assert texts(bot) == ["That file is too big to be a client config"]
+
+
+async def test_via_does_not_put_the_key_in_the_journal_or_in_the_refusal(dp, caplog):
+    caplog.set_level(logging.DEBUG, logger="awg31_bot")
+    first = await send(dp, "/add phone")
+    conf = documents(first)["phone.conf"]
+    key = parse_conf(conf.decode())["Interface"]["PrivateKey"]
+    await send(dp, "/reissue phone")
+
+    bot = await reply_to_file(dp, "/via", conf)
+
+    journal = "\n".join(r.getMessage() for r in caplog.records)
+    assert key not in journal
+    assert all(key not in text for text in everything_shown(bot))
+
+
+async def test_add_still_sends_the_status_the_conf_and_the_qr(dp):
+    bot = await send(dp, "/add phone")
+    assert "phone.conf" in documents(bot)
+    assert len(images(bot)) == 1
+    assert code_blocks(bot)

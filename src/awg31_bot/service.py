@@ -59,17 +59,15 @@ class Service:
     def _find(self, current: list[peers.Peer], name: str) -> peers.Peer | None:
         return next((p for p in current if p.name == name), None)
 
-    async def _issue(self, name: str, address) -> tuple[peers.Peer, Issued]:
-        keys = await self.awg.keypair()
-        psk = await self.awg.psk()
-        server = clientconf.parse_server(await self.awg.showconf(), await self.awg.public_key())
-        client = clientconf.Client(name, keys.private, keys.public, psk, address)
+    def _package(
+        self, name: str, client: clientconf.Client, server: clientconf.Server, endpoint: str
+    ) -> Issued:
         c = self.config
-        conf = clientconf.render(server, client, c.endpoint, c.dns, c.mtu)
+        conf = clientconf.render(server, client, endpoint, c.dns, c.mtu)
         payload = amnezia.config_json(
             server,
             client,
-            endpoint=c.endpoint,
+            endpoint=endpoint,
             dns=c.dns,
             mtu=c.mtu,
             server_ip=str(c.server_ip),
@@ -77,8 +75,38 @@ class Service:
             # The name AmneziaVPN gives the connection; a phone shows a dozen characters of it
             description=c.name,
         )
-        issued = Issued(name, str(address), conf, amnezia.vpn_link(payload), amnezia.qr_chunks(payload))
+        return Issued(name, str(client.address), conf, amnezia.vpn_link(payload), amnezia.qr_chunks(payload))
+
+    async def _issue(self, name: str, address) -> tuple[peers.Peer, Issued]:
+        keys = await self.awg.keypair()
+        psk = await self.awg.psk()
+        server = clientconf.parse_server(await self.awg.showconf(), await self.awg.public_key())
+        client = clientconf.Client(name, keys.private, keys.public, psk, address)
+        issued = self._package(name, client, server, self.config.endpoint)
         return peers.Peer(name, keys.public, address, psk), issued
+
+    async def via(self, conf: str) -> Issued:
+        """The same device and the same keys, with the other address to connect to.
+
+        Changes nothing on the interface or in the peers file. The key read from the config is not
+        logged and does not reach a refusal's text.
+        """
+        if not self.config.alt_endpoint:
+            raise ClientError("alt_endpoint is not set in the bot's config")
+        try:
+            private = clientconf.parse_private_key(conf)
+        except ValueError:
+            raise ClientError("That is not a client config: no PrivateKey in it") from None
+        public = await self.awg.public_of(private)
+        peer = next((p for p in peers.read(self.config.peers_file) if p.public_key == public), None)
+        if peer is None or not peer.name:
+            raise ClientError("No device has these keys; the config may be older than a /reissue")
+        if not peer.preshared_key:
+            raise ClientError(f"{peer.name} has no preshared key; /reissue {peer.name} gives it a bot config")
+        server = clientconf.parse_server(await self.awg.showconf(), await self.awg.public_key())
+        client = clientconf.Client(peer.name, private, public, peer.preshared_key, peer.address)
+        log.info("issued %s with the other address; its keys are unchanged", peer.name)
+        return self._package(peer.name, client, server, self.config.alt_endpoint)
 
     async def _commit(self, updated: list[peers.Peer], undo) -> None:
         try:

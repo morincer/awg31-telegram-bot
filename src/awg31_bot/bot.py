@@ -15,6 +15,7 @@ tag, so the history of a device is one search in the chat.
 """
 
 import html
+import io
 import logging
 import re
 
@@ -45,11 +46,15 @@ log = logging.getLogger(__name__)
 # Telegram's limit for one text message, counted without the markup
 MESSAGE_LIMIT = 4096
 
+# A client's .conf is about a kilobyte; anything much bigger is not one
+CONF_LIMIT = 16 * 1024
+
 HELP = (
     "/add — a new device; the bot asks for its name\n"
     "/list — devices, their handshakes and traffic, with Reissue and Delete under each\n"
     "/reissue — new keys for a device; its old config stops working\n"
-    "/del — remove a device\n\n"
+    "/del — remove a device\n"
+    "/via — reply to a device's .conf with it: the QR of the same keys for the other address\n\n"
     "A name can follow the command: /add my-phone. "
     "A config comes three ways: a vpn:// link to paste into AmneziaVPN, a .conf file, and the "
     "QR series as one animation to show on another screen and scan."
@@ -60,6 +65,7 @@ COMMANDS = [
     BotCommand(command="list", description="Devices, with Reissue and Delete"),
     BotCommand(command="reissue", description="New keys for a device"),
     BotCommand(command="del", description="Remove a device"),
+    BotCommand(command="via", description="Reply to a .conf: the QR for the other address"),
     BotCommand(command="help", description="What the bot does"),
 ]
 
@@ -97,6 +103,7 @@ def build_router(admin_ids: frozenset[int]) -> Router:
     router.message.register(add, Command("add"))
     router.message.register(reissue, Command("reissue"))
     router.message.register(delete, Command("del"))
+    router.message.register(via, Command("via"))
     router.message.register(list_, Command("list"))
     router.message.register(add_named, StateFilter(AddDevice.name), F.text)
     router.callback_query.register(ask, Device.filter(F.step == "ask"))
@@ -195,6 +202,10 @@ async def send_issued(message: Message, issued: Issued, status: str) -> None:
         caption=f"{tags(issued.name)}\nThe config file, for AmneziaVPN or AmneziaWG",
         reply_parameters=reply,
     )
+    await _send_qr(message, issued, reply)
+
+
+async def _send_qr(message: Message, issued: Issued, reply: ReplyParameters | None = None) -> None:
     total = len(issued.qr_chunks)
     if total == 1:
         await message.answer_photo(
@@ -286,6 +297,35 @@ async def _by_name(message, command, service, action, run) -> None:
         await _pick(message, service, action)
     else:
         await run(message, service, name)
+
+
+async def via(message: Message, bot: Bot, service: Service) -> None:
+    """The device's own .conf, replied to: the same keys, the other address, as a QR and nothing else.
+
+    The file is read into memory for this one answer: nothing is written to disk, and the key in it
+    is neither logged nor repeated in a refusal.
+    """
+    document = message.reply_to_message.document if message.reply_to_message else None
+    if document is None:
+        await message.answer("Reply to a device's .conf file with /via")
+        return
+    if document.file_size is not None and document.file_size > CONF_LIMIT:
+        await message.answer("That file is too big to be a client config")
+        return
+
+    async def action():
+        buffer = io.BytesIO()
+        await bot.download(document, destination=buffer)
+        if buffer.tell() > CONF_LIMIT:
+            raise ClientError("That file is too big to be a client config")
+        issued = await service.via(buffer.getvalue().decode("utf-8", errors="replace"))
+        await message.answer(
+            _header(issued.name, f"same keys, the other address · {issued.address}"),
+            parse_mode=ParseMode.HTML,
+        )
+        await _send_qr(message, issued)
+
+    await _guarded(message, "/via", action)
 
 
 async def list_(message: Message, service: Service) -> None:

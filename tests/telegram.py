@@ -17,7 +17,7 @@ import zxingcpp
 from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.methods import SendAnimation, SendDocument, SendMediaGroup, SendMessage, SendPhoto
-from aiogram.types import CallbackQuery, Chat, Message, Update, User
+from aiogram.types import CallbackQuery, Chat, Document, Message, Update, User
 from PIL import Image, ImageSequence
 
 from awg31_bot.bot import build_router
@@ -27,8 +27,10 @@ SENDS = (SendMessage, SendDocument, SendPhoto, SendAnimation)
 
 
 class RecordingBot(Bot):
-    def __init__(self):
+    def __init__(self, files: dict[str, bytes] | None = None):
         super().__init__("123456:TEST")
+        # file_id → the bytes bot.download hands back, as Telegram's file server would
+        self.files = files or {}
         self.calls = []
         # id of the message Telegram would have given each call that sends one
         self.sent: dict[int, object] = {}
@@ -43,6 +45,10 @@ class RecordingBot(Bot):
 
     def message_id(self, call) -> int:
         return self.sent[id(call)]
+
+    async def download(self, file, destination=None, **kwargs):
+        destination.write(self.files[file.file_id])
+        return destination
 
 
 def dispatcher(service, admin_ids=frozenset({42})) -> Dispatcher:
@@ -63,6 +69,40 @@ async def send(dp: Dispatcher, text: str, user_id: int = 42) -> RecordingBot:
             chat=Chat(id=user_id, type="private"),
             from_user=User(id=user_id, is_bot=False, first_name="someone"),
             text=text,
+        ),
+    )
+    await dp.feed_update(bot, update)
+    return bot
+
+
+async def reply_to_file(
+    dp: Dispatcher, text: str, content: bytes, user_id: int = 42, declared_size: int | None = None
+) -> RecordingBot:
+    """A command sent as a reply to a document of the bot's, whose bytes the file server holds."""
+    bot = RecordingBot(files={"file-1": content})
+    n = next(_ids)
+    chat = Chat(id=user_id, type="private")
+    document = Document(
+        file_id="file-1",
+        file_unique_id="u-1",
+        file_name="device.conf",
+        file_size=len(content) if declared_size is None else declared_size,
+    )
+    update = Update(
+        update_id=n,
+        message=Message(
+            message_id=n,
+            date=datetime.now(UTC),
+            chat=chat,
+            from_user=User(id=user_id, is_bot=False, first_name="someone"),
+            text=text,
+            reply_to_message=Message(
+                message_id=n + 1000,
+                date=datetime.now(UTC),
+                chat=chat,
+                from_user=User(id=123456, is_bot=True, first_name="bot"),
+                document=document,
+            ),
         ),
     )
     await dp.feed_update(bot, update)

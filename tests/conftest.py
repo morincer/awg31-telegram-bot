@@ -68,6 +68,9 @@ class FakeInterface:
         private = b64key()
         return KeyPair(private, fake_public(private))
 
+    async def public_of(self, private: str) -> str:
+        return fake_public(private)
+
     async def psk(self) -> str:
         return b64key()
 
@@ -112,6 +115,7 @@ def config(tmp_path: Path) -> Config:
         network=ipaddress.IPv4Network("10.66.66.0/24"),
         server_ip=ipaddress.IPv4Address("10.66.66.1"),
         name="example",
+        alt_endpoint="relay.example.org",
     )
 
 

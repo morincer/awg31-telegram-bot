@@ -39,6 +39,26 @@ OBFUSCATION_KEYS = (
 )
 
 _KEY_LINE = re.compile(r"^([A-Za-z0-9]+)\s*=\s*(.*?)\s*$")
+# A WireGuard key: 32 bytes in base64
+_KEY_VALUE = re.compile(r"^[A-Za-z0-9+/]{43}=$")
+
+
+def parse_private_key(conf: str) -> str:
+    """The PrivateKey of a client's .conf: the only thing the bot does not already have of a device.
+
+    Read the way wg-quick reads it: a comment runs from '#' to the end of the line, and only the
+    [Interface] section counts. The text of a failure never carries what was read.
+    """
+    section = None
+    for raw in conf.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if line.startswith("["):
+            section = line
+        elif section == "[Interface]" and (m := _KEY_LINE.match(line)) and m.group(1) == "PrivateKey":
+            if not _KEY_VALUE.match(m.group(2)):
+                raise ValueError("PrivateKey is not a key")
+            return m.group(2)
+    raise ValueError("no PrivateKey in [Interface]")
 
 
 @dataclass(frozen=True)

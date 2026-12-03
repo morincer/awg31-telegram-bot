@@ -57,10 +57,13 @@ class Awg:
             raise AwgError(f"awg {' '.join(args)}: {detail}")
         return out.decode()
 
+    async def public_of(self, private: str) -> str:
+        # Through stdin: a private key never appears on a command line
+        return (await self.run("pubkey", stdin=private + "\n")).strip()
+
     async def keypair(self) -> KeyPair:
         private = (await self.run("genkey")).strip()
-        public = (await self.run("pubkey", stdin=private + "\n")).strip()
-        return KeyPair(private, public)
+        return KeyPair(private, await self.public_of(private))
 
     async def psk(self) -> str:
         return (await self.run("genpsk")).strip()

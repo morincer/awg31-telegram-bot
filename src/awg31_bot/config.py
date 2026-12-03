@@ -23,6 +23,8 @@ class Config:
     # The name AmneziaVPN gives the connection; keep it short, a phone shows a dozen characters
     name: str
     awg: str = "awg"
+    # A second name for the same server, for /via; empty means /via is off
+    alt_endpoint: str = ""
 
 
 def load(path: Path) -> Config:
@@ -48,4 +50,5 @@ def load(path: Path) -> Config:
         server_ip=server_ip,
         name=raw.get("name", raw["endpoint"]),
         awg=raw.get("awg", "awg"),
+        alt_endpoint=raw.get("alt_endpoint", ""),
     )

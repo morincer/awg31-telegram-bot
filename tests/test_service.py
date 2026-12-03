@@ -3,6 +3,7 @@
 import asyncio
 import dataclasses
 import ipaddress
+import logging
 
 import pytest
 
@@ -145,6 +146,88 @@ async def test_delete_that_cannot_be_saved_keeps_the_device_working(svc, config,
     with pytest.raises(OSError):
         await svc.delete("phone")
     assert iface.peers == before
+
+
+# /via
+
+
+def conf_key(issued) -> str:
+    return parse_conf(issued.conf)["Interface"]["PrivateKey"]
+
+
+async def test_via_gives_the_same_device_the_same_keys_and_the_other_address(svc, config, iface):
+    added = await svc.add("phone")
+    issued = await svc.via(added.conf)
+    before, after = parse_conf(added.conf), parse_conf(issued.conf)
+
+    assert after["Peer"]["Endpoint"] == "relay.example.org:443"
+    assert before["Peer"]["Endpoint"] == "vpn.example.org:443"
+    assert issued.name == "phone" and issued.address == added.address
+    # The keys, the address and the server's set are the device's own, unchanged
+    assert after["Interface"] == before["Interface"]
+    assert {k: v for k, v in after["Peer"].items() if k != "Endpoint"} == {
+        k: v for k, v in before["Peer"].items() if k != "Endpoint"
+    }
+
+
+async def test_via_writes_nothing(svc, config, iface):
+    added = await svc.add("phone")
+    file_before = config.peers_file.read_bytes()
+    peers_before = dict(iface.peers)
+    await svc.via(added.conf)
+    assert config.peers_file.read_bytes() == file_before
+    assert iface.peers == peers_before
+    assert agree(config, iface)
+
+
+async def test_via_is_refused_while_alt_endpoint_is_not_set(config, iface):
+    svc = Service(dataclasses.replace(config, alt_endpoint=""), iface)
+    added = await svc.add("phone")
+    with pytest.raises(ClientError, match="alt_endpoint"):
+        await svc.via(added.conf)
+
+
+async def test_via_is_refused_for_a_config_whose_keys_no_device_has(svc):
+    old = await svc.add("phone")
+    await svc.reissue("phone")
+    with pytest.raises(ClientError, match="No device has these keys"):
+        await svc.via(old.conf)
+
+
+async def test_via_is_refused_for_text_that_is_not_a_client_config(svc):
+    with pytest.raises(ClientError, match="not a client config"):
+        await svc.via("hello")
+
+
+async def test_via_is_refused_for_a_device_added_by_hand_without_a_preshared_key(svc, config, iface):
+    added = await svc.add("phone")
+    key = next(iter(iface.peers))
+    _, address = iface.peers[key]
+    iface.peers[key] = (None, address)
+    stripped = [dataclasses.replace(p, preshared_key=None) for p in peers.read(config.peers_file)]
+    peers.write(config.peers_file, stripped)
+    with pytest.raises(ClientError, match="no preshared key"):
+        await svc.via(added.conf)
+
+
+async def test_neither_the_journal_nor_a_refusal_carries_the_key_that_was_sent(svc, caplog):
+    caplog.set_level(logging.DEBUG, logger="awg31_bot")
+    old = await svc.add("phone")
+    key = conf_key(old)
+    await svc.via(old.conf)
+    await svc.reissue("phone")
+    with pytest.raises(ClientError) as refused:
+        await svc.via(old.conf)
+    with pytest.raises(ClientError) as not_a_conf:
+        await svc.via(f"[Interface]\nPrivateKey = {key[:-2]}\n")
+    journal = "\n".join(r.getMessage() for r in caplog.records)
+    assert key not in journal and key not in str(refused.value) and key not in str(not_a_conf.value)
+    assert "phone" in journal
+
+
+async def test_add_and_reissue_still_issue_the_main_address(svc):
+    assert parse_conf((await svc.add("phone")).conf)["Peer"]["Endpoint"] == "vpn.example.org:443"
+    assert parse_conf((await svc.reissue("phone")).conf)["Peer"]["Endpoint"] == "vpn.example.org:443"
 
 
 # /list
